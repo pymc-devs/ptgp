@@ -77,16 +77,16 @@ def fit(
         Strategy for the initial parameter vector. One of:
 
         - ``"prior_median"`` (default): median of each prior via
-          ``pm.icdf(rv, 0.5)``, with a 500-sample fallback when icdf is
-          unimplemented and a per-RV fallback to PyMC's initial point for
-          improper priors.
+          ``pm.icdf(rv, 0.5)``. An RV with no ``icdf``, or with another free
+          RV among its parameters, starts at its support point and is named
+          in a ``UserWarning``.
         - ``"prior_draw"``: one draw from each prior. Stochastic; pin with
-          ``init_rng`` for reproducibility.
+          ``init_rng`` for reproducibility. Raises ``NotImplementedError``
+          for an unpinned ``HalfFlat`` or ``Flat``, which cannot be sampled.
         - ``"unconstrained_zero"``: PyMC's ``model.initial_point()`` (0 in
           unconstrained space unless ``initval=`` was set on the RV).
     init_rng : int or numpy.random.Generator, optional
-        Seed for the sampling-based portions of ``"prior_median"`` and
-        ``"prior_draw"``. No effect under ``"unconstrained_zero"``.
+        Seed for ``"prior_draw"``. No effect under the other strategies.
     compile_kwargs : dict, optional
         Forwarded as ``**compile_kwargs`` to ``pytensor.function`` when
         compiling the loss+grad. Use to set ``mode`` (e.g. ``"NUMBA"``,

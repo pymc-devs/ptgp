@@ -8,7 +8,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
-def get_initial_params(model, init="prior_median", rng=None, n_median_samples=500):
+def get_initial_params(model, init="prior_median", rng=None):
     """Return constrained-space initial values for all free RVs in a PyMC model.
 
     Uses the same initialization strategies as ``compile_scipy_objective``.
@@ -23,9 +23,6 @@ def get_initial_params(model, init="prior_median", rng=None, n_median_samples=50
         ``"unconstrained_zero"``. See :func:`~ptgp.optim.compile_scipy_objective`
         for the per-RV fallback behavior on improper priors.
     rng : int or numpy Generator, optional
-    n_median_samples : int
-        Number of draws used to estimate medians. Only used when
-        ``init="prior_median"``.
 
     Returns
     -------
@@ -38,7 +35,7 @@ def get_initial_params(model, init="prior_median", rng=None, n_median_samples=50
     from ptgp.optim.training import _make_initial_point
 
     model = pm.modelcontext(model)
-    ip = _make_initial_point(model, init=init, rng=rng, n_median_samples=n_median_samples)
+    ip = _make_initial_point(model, init=init, rng=rng)
 
     result = {}
     for rv in model.free_RVs:

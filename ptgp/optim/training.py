@@ -6,13 +6,17 @@ the parameters used by prediction; no model reconstruction needed.
 
 import logging
 import re
+import warnings
 
 import numpy as np
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
 
+from pymc.initial_point import make_initial_point_fn
+from pymc.util import get_random_generator
 from pytensor.graph.replace import graph_replace
+from pytensor.graph.traversal import ancestors
 from pytensor_ml.optim import Gradients, Steps, adam, compile_train
 
 from ptgp.gp.base import identity_prepare
@@ -60,61 +64,30 @@ def phase_sort_key(label):
     return (n, c, sub_rank, label)
 
 
-def _make_initial_point(model, init="prior_median", rng=None, n_median_samples=500):
-    """Return an initial-point dict (unconstrained space) using ``init`` strategy.
+def _make_initial_point(model, init="prior_median", rng=None):
+    """Compute an initial point in unconstrained space with one compiled function.
 
     Parameters
     ----------
     model : pm.Model
-    init : str
-        ``"prior_median"`` (default) -- median of each prior. Tries
-                              ``pm.icdf(rv, 0.5)`` (exact, deterministic);
-                              if unimplemented, falls back to the median of
-                              ``n_median_samples`` draws; if *that* fails,
-                              per-RV fallback to PyMC's initial point.
-        ``"prior_draw"``   -- one draw from each prior. Same per-RV fallback
-                              to PyMC's initial point on improper priors.
-        ``"unconstrained_zero"`` -- PyMC's ``model.initial_point()``; 0 in
-                              unconstrained space for every parameter unless
-                              ``initval`` was set explicitly.
+    init : {"prior_median", "prior_draw", "unconstrained_zero"}
+        ``"prior_median"`` starts each RV at ``pm.icdf(rv, 0.5)``. An RV with no ``icdf``, or
+        with another free RV among its parameters, starts at its support point and is named in
+        a ``UserWarning``. ``"prior_draw"`` starts each RV at one draw from its prior, and
+        raises ``NotImplementedError`` for an unpinned ``Flat`` or ``HalfFlat``, which cannot be
+        sampled. ``"unconstrained_zero"`` is ``model.initial_point()``.
     rng : int or numpy Generator, optional
-        Seed for the sampling fallback under ``"prior_median"`` (used only if
-        ``pm.icdf`` is not implemented for an RV) and for ``"prior_draw"``.
-    n_median_samples : int
-        Number of prior samples used to estimate the median when
-        ``pm.icdf`` is not available for an RV. Only used under
-        ``init="prior_median"``.
-
-    initval priority
-    ----------------
-    Under ``"prior_median"`` and ``"prior_draw"``, if the user set
-    ``initval=v`` on a PyMC RV, that value is used as the starting point for
-    that RV and the prior-based computation is skipped. This lets you pin
-    specific parameters to a designed starting point while leaving the rest
-    to be initialised from the prior.
-
-    Per-RV fallback for improper priors
-    ------------------------------------
-    Some priors cannot be sampled or quantiled. Improper priors like
-    ``pm.HalfFlat`` and ``pm.Flat`` raise ``NotImplementedError`` from both
-    ``pm.icdf`` and ``pm.draw`` because they have no proper measure. When
-    every method fails for a given RV, or returns non-finite values, that
-    RV's value is taken from ``model.initial_point()`` instead. PyMC's
-    initial point is 0 in unconstrained space for every parameter unless
-    ``initval`` was set explicitly, which corresponds to:
-
-    - ``HalfFlat`` (positive improper)        -> 1.0 constrained (exp(0))
-    - ``Flat``     (real improper)            -> 0.0
-    - any RV with explicit ``initval=v``      -> ``v`` constrained
-
-    Other RVs are unaffected; the rest of the model still gets prior-based
-    initialization.
+        Seed for ``"prior_draw"``, and for RVs pinned with ``initval="prior"``.
 
     Returns
     -------
-    dict
-        ``{value_var_name: unconstrained_array}``, same layout as
-        ``model.initial_point()``.
+    initial_point : dict
+        ``{value_var_name: unconstrained_array}``, the layout of ``model.initial_point()``.
+
+    Notes
+    -----
+    An ``initval`` set on an RV takes priority over ``init`` under every strategy. A child RV's
+    support point and prior draw are evaluated at its parents' initial values.
     """
     if init == "unconstrained_zero":
         return model.initial_point()
@@ -124,59 +97,59 @@ def _make_initial_point(model, init="prior_median", rng=None, n_median_samples=5
             "Expected 'prior_median', 'prior_draw', or 'unconstrained_zero'."
         )
 
-    rng = np.random.default_rng(rng)
-    pymc_ip = model.initial_point()
-    ip = {}
+    if init == "prior_median":
+        overrides = _prior_median_overrides(model)
+        default_strategy = "support_point"
+    else:
+        overrides = None
+        default_strategy = "prior"
+
+    initial_point_fn = make_initial_point_fn(
+        model=model,
+        overrides=overrides,
+        default_strategy=default_strategy,
+        return_transformed=True,
+    )
+    seed = int(get_random_generator(rng).integers(2**30))
+    return initial_point_fn(seed)
+
+
+def _prior_median_overrides(model):
+    """Build the prior median of each unpinned RV that has one, and warn about the rest.
+
+    Returns
+    -------
+    overrides : dict
+        ``{rv: median_graph}`` for RVs with an ``icdf`` and no free RV among their parameters.
+        ``make_initial_point_fn`` rejects an override that depends on a free RV.
+    """
+    free_rvs = set(model.free_RVs)
+    overrides = {}
+    without_median = []
 
     for rv in model.free_RVs:
-        vv = model.rvs_to_values[rv]
-        val = None
+        if model.rvs_to_initial_values.get(rv) is not None:
+            continue
 
-        # If the user pinned this RV with initval=, honour it and skip the
-        # prior-based computation entirely.
-        user_initval = model.rvs_to_initial_values.get(rv)
-        if user_initval is not None:
-            val = np.asarray(user_initval, dtype=np.float64)
+        try:
+            median = pm.icdf(rv, 0.5, warn_rvs=False)
+        except NotImplementedError:
+            without_median.append(rv.name)
+            continue
 
-        if val is None and init == "prior_median":
-            # Try exact icdf(0.5) first.
-            try:
-                val_t = pm.icdf(rv, 0.5).eval()
-                val_arr = np.asarray(val_t, dtype=np.float64)
-                if np.all(np.isfinite(val_arr)):
-                    val = val_arr
-            except (NotImplementedError, ValueError, RuntimeError, TypeError):
-                pass
-
-        if val is None:
-            # prior_draw, or prior_median with no icdf: try sampling.
-            try:
-                seed = int(rng.integers(0, 2**31))
-                if init == "prior_draw":
-                    val_arr = np.asarray(pm.draw(rv, random_seed=seed), dtype=np.float64)
-                else:  # prior_median fallback to draws
-                    samples = pm.draw(rv, draws=n_median_samples, random_seed=seed)
-                    val_arr = np.asarray(np.median(samples, axis=0), dtype=np.float64)
-                if np.all(np.isfinite(val_arr)):
-                    val = val_arr
-            except (NotImplementedError, ValueError, RuntimeError):
-                pass
-
-        if val is not None:
-            transform = model.rvs_to_transforms.get(rv)
-            if transform is not None:
-                unconstrained = np.asarray(
-                    transform.forward(pt.as_tensor_variable(val)).eval(),
-                    dtype=np.float64,
-                )
-            else:
-                unconstrained = val
+        if free_rvs & set(ancestors([median])):
+            without_median.append(rv.name)
         else:
-            unconstrained = np.asarray(pymc_ip[vv.name], dtype=np.float64)
+            overrides[rv] = median
 
-        ip[vv.name] = unconstrained
+    if without_median:
+        warnings.warn(
+            f"No prior median is available for {without_median}. "
+            "These variables start at their support point instead.",
+            UserWarning,
+        )
 
-    return ip
+    return overrides
 
 
 def _make_shared_params(
@@ -562,23 +535,26 @@ def compile_scipy_objective(
     init : str
         Strategy for setting ``theta0``.  One of:
 
-        ``"prior_median"``      (default) Median of each prior (estimated
-                                from 500 draws) transformed to unconstrained
-                                space.  Deterministic given ``init_rng``.
-                                Improper priors (``HalfFlat``, ``Flat``) and
-                                other priors that can't be sampled fall back
-                                per-RV to PyMC's initial point.
+        ``"prior_median"``      (default) Median of each prior, from
+                                ``pm.icdf(rv, 0.5)``, transformed to
+                                unconstrained space. An RV with no ``icdf``
+                                (including ``HalfFlat`` and ``Flat``), or
+                                with another free RV among its parameters,
+                                starts at its support point and is named in
+                                a ``UserWarning``.
         ``"prior_draw"``        Draw once from each prior and transform to
                                 unconstrained space.  Adds stochasticity; use
-                                ``init_rng`` for reproducibility. Same
-                                per-RV fallback as ``"prior_median"``.
+                                ``init_rng`` for reproducibility. Raises
+                                ``NotImplementedError`` for an unpinned
+                                ``HalfFlat`` or ``Flat``, which cannot be
+                                sampled.
         ``"unconstrained_zero"`` PyMC ``model.initial_point()``: 0 in
                                 unconstrained space for every parameter
                                 unless ``initval`` was set explicitly.
                                 Equivalent to ``exp(0) = 1`` for all
                                 positive parameters.
     init_rng : int or numpy Generator, optional
-        Seed for ``"prior_draw"`` and ``"prior_median"`` strategies.
+        Seed for ``"prior_draw"``.
 
     Returns
     -------
