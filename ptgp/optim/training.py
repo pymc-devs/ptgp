@@ -1069,14 +1069,12 @@ def minimize_staged_vfe(
     model = pm.modelcontext(model)
     sigma_rv = _find_sigma_rv(gp_model, model)
     sigma_vv = model.rvs_to_values[sigma_rv]
-    transform = model.rvs_to_transforms.get(sigma_rv)
-    if transform is not None:
-        sigma_unc = np.asarray(
-            transform.forward(pt.as_tensor_variable(float(sigma_init))).eval(),
-            dtype=np.float64,
-        )
-    else:
-        sigma_unc = np.asarray(float(sigma_init), dtype=np.float64)
+    sigma_point_fn = make_initial_point_fn(
+        model=model,
+        overrides={sigma_rv: float(sigma_init)},
+        return_transformed=True,
+    )
+    sigma_unc = np.asarray(sigma_point_fn(seed=0)[sigma_vv.name], dtype=np.float64)
     Z_init_arr = np.asarray(Z_init, dtype=np.float64)
 
     history = []
