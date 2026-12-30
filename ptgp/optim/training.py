@@ -1267,7 +1267,8 @@ def compile_predict(
     shared_params,
     extra_vars=None,
     shared_extras=None,
-    incl_lik=False,
+    latent=True,
+    observed=False,
     compile_kwargs=None,
     **data,
 ):
@@ -1290,8 +1291,10 @@ def compile_predict(
         Defaults to ``gp_model.extra_vars`` when omitted.
     shared_extras : list, optional
         Shared variables for ``extra_vars`` (from ``compile_training_step``).
-    incl_lik : bool
-        If True, include likelihood noise in the predictions.
+    latent : bool
+        Return the posterior mean and variance of the latent function.
+    observed : bool
+        Return the predictive mean and variance of the observations.
     compile_kwargs : dict, optional
         Forwarded as ``**compile_kwargs`` to ``pytensor.function``. Use this
         to set ``mode`` (e.g. ``"NUMBA"``, ``"JAX"``), etc. Same pattern as
@@ -1303,11 +1306,13 @@ def compile_predict(
     Returns
     -------
     predict_fn : callable
-        ``(X_new) -> (mean, var)`` using the trained parameter values.
+        ``(X_new) -> moments`` using the trained parameter values. ``moments`` is
+        ``(f_mean, f_var)`` when only ``latent`` is set, ``(y_mean, y_var)`` when only
+        ``observed`` is set, and ``(f_mean, f_var, y_mean, y_var)`` when both are.
     """
     if extra_vars is None:
         extra_vars = tuple(getattr(gp_model, "extra_vars", ()) or ())
-    spec = gp_model.predict_spec(X_new_var, incl_lik=incl_lik, **data)
+    spec = gp_model.predict_spec(X_new_var, latent=latent, observed=observed, **data)
 
     outputs = _replace_graph(
         list(spec.outputs),

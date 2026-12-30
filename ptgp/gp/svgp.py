@@ -6,7 +6,7 @@ import pytensor.assumptions as pta
 import pytensor.tensor as pt
 
 from ptgp.conditionals import conditional_unwhitened, conditional_whitened
-from ptgp.gp.base import PredictSpec
+from ptgp.gp.base import PredictSpec, predictive_moments
 from ptgp.inducing_fourier import domain_check_prepare
 from ptgp.kl import gauss_kl, gauss_kl_structured
 from ptgp.mean import Zero
@@ -202,35 +202,38 @@ class SVGP:
             *self.inducing_variable.extra_init,
         )
 
-    def predict_spec(self, X_new, incl_lik=False, X_train=None, y_train=None):
+    def predict_spec(self, X_new, *, latent=True, observed=False, X_train=None, y_train=None):
         """Prediction spec for :func:`ptgp.optim.compile_predict`.
 
         The posterior lives in ``q(u)``, so ``X_train`` and ``y_train`` are not
         used. Inputs are checked against the inducing variable's domain when it
         defines one (``FourierFeatures1D``).
         """
-        mean, var = self.predict_marginal(X_new, incl_lik=incl_lik)
+        moments = self.predict_marginal(X_new, latent=latent, observed=observed)
         prepare = domain_check_prepare(self.inducing_variable, self.kernel)
-        return PredictSpec([X_new], (mean, var), prepare)
+        return PredictSpec([X_new], moments, prepare)
 
-    def predict_marginal(self, X, incl_lik=False):
-        """Posterior marginal mean and variance at each point in X.
+    def predict_marginal(self, X, *, latent=True, observed=False):
+        """Marginal mean and variance of the latent function, the observations, or both.
 
-        Returns the per-point posterior. Correlations between test
+        Moments are per point in ``X``. Correlations between test
         points are discarded. Use ``predict_joint`` for the full (N, N)
         covariance or ``predict_f_samples`` to draw smooth function samples.
 
         Parameters
         ----------
         X : tensor, shape (N, D)
-        incl_lik : bool
-            If True, push through the likelihood's predictive mean/var
-            (observation-space uncertainty).
+        latent : bool
+            Return the posterior mean and variance of the latent function.
+        observed : bool
+            Return the predictive mean and variance of the observations.
 
         Returns
         -------
-        mean : tensor, shape (N,)
-        var : tensor, shape (N,)
+        moments : tuple of tensor
+            ``(f_mean, f_var)`` when only ``latent`` is set, ``(y_mean, y_var)`` when only
+            ``observed`` is set, and ``(f_mean, f_var, y_mean, y_var)`` when both are. Each has
+            shape (N,).
         """
         ind, kernel = self.inducing_variable, self.kernel
         Kmn = ind.K_uf(kernel, X)
@@ -242,9 +245,13 @@ class SVGP:
             A = ind.Kuu_solve(kernel, Kmn)
             fmean, fvar = conditional_unwhitened(A, Kmn, Knn_diag, self.q_mu, self.q_sqrt)
         fmean = fmean + self.mean(X)
-        if incl_lik:
-            return self.likelihood.predict_mean_and_var(fmean, fvar)
-        return fmean, fvar
+        return predictive_moments(
+            fmean,
+            fvar,
+            observe=self.likelihood.predict_mean_and_var,
+            latent=latent,
+            observed=observed,
+        )
 
     def predict_joint(self, X):
         """Posterior joint mean and full covariance of the latent f at X.

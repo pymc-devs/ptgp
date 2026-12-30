@@ -29,7 +29,7 @@ def _hetero_sigma(X):
 
 
 class TestUnapproximatedHeteroskedastic:
-    def test_incl_lik_adds_pointwise_noise(self):
+    def test_observed_adds_pointwise_noise(self):
         X_train, y_train, X_new = _data()
         X = pt.matrix("X", shape=(None, 1))
         gp = Unapproximated(
@@ -39,13 +39,35 @@ class TestUnapproximatedHeteroskedastic:
         y_t = pt.vector("y", shape=(None,))
 
         fmean, fvar = gp.predict_marginal(X_new_t, X, y_t)
-        ymean, yvar = gp.predict_marginal(X_new_t, X, y_t, incl_lik=True)
+        ymean, yvar = gp.predict_marginal(X_new_t, X, y_t, latent=False, observed=True)
         fn = pytensor.function([X, X_new_t, y_t], [fmean, fvar, ymean, yvar])
         m, v, ym, yv = fn(X_train, X_new, y_train)
 
         np.testing.assert_allclose(ym, m, atol=1e-12)
         expected_sigma_new = 0.1 + 0.05 * X_new[:, 0] ** 2
         np.testing.assert_allclose(yv, v + expected_sigma_new**2, atol=1e-10)
+
+    def test_latent_and_observed_together(self):
+        X_train, y_train, X_new = _data()
+        X = pt.matrix("X", shape=(None, 1))
+        gp = Unapproximated(
+            kernel=ExpQuad(input_dim=1, ls=1.0), mean=Zero(), sigma=_hetero_sigma(X)
+        )
+        X_new_t = pt.matrix("X_new", shape=(None, 1))
+        y_t = pt.vector("y", shape=(None,))
+
+        together = gp.predict_marginal(X_new_t, X, y_t, latent=True, observed=True)
+        separate = (
+            *gp.predict_marginal(X_new_t, X, y_t),
+            *gp.predict_marginal(X_new_t, X, y_t, latent=False, observed=True),
+        )
+        values = pytensor.function([X, X_new_t, y_t], [*together, *separate])(
+            X_train, X_new, y_train
+        )
+
+        assert len(together) == 4
+        for joint, single in zip(values[:4], values[4:]):
+            np.testing.assert_allclose(joint, single, atol=1e-12)
 
     def test_wrong_X_raises(self):
         """sigma built against X_a, predict called with X_b — ancestor check fires."""
@@ -57,7 +79,7 @@ class TestUnapproximatedHeteroskedastic:
         X_new_t = pt.matrix("X_new", shape=(None, 1))
         y_t = pt.vector("y", shape=(None,))
         with pytest.raises(ValueError, match=r"Some replacements were not used"):
-            gp.predict_marginal(X_new_t, X_b, y_t, incl_lik=True)
+            gp.predict_marginal(X_new_t, X_b, y_t, latent=False, observed=True)
 
 
 class TestVFEHeteroskedastic:
@@ -70,7 +92,7 @@ class TestVFEHeteroskedastic:
             inducing_variable=Points(pt.as_tensor_variable(Z)),
         )
 
-    def test_incl_lik_adds_pointwise_noise(self):
+    def test_observed_adds_pointwise_noise(self):
         X_train, y_train, X_new = _data()
         X = pt.matrix("X", shape=(None, 1))
         vfe = self._build(X)
@@ -78,13 +100,33 @@ class TestVFEHeteroskedastic:
         y_t = pt.vector("y", shape=(None,))
 
         fmean, fvar = vfe.predict_marginal(X_new_t, X, y_t)
-        ymean, yvar = vfe.predict_marginal(X_new_t, X, y_t, incl_lik=True)
+        ymean, yvar = vfe.predict_marginal(X_new_t, X, y_t, latent=False, observed=True)
         fn = pytensor.function([X, X_new_t, y_t], [fmean, fvar, ymean, yvar])
         m, v, ym, yv = fn(X_train, X_new, y_train)
 
         np.testing.assert_allclose(ym, m, atol=1e-12)
         expected_sigma_new = 0.1 + 0.05 * X_new[:, 0] ** 2
         np.testing.assert_allclose(yv, v + expected_sigma_new**2, atol=1e-10)
+
+    def test_latent_and_observed_together(self):
+        X_train, y_train, X_new = _data()
+        X = pt.matrix("X", shape=(None, 1))
+        vfe = self._build(X)
+        X_new_t = pt.matrix("X_new", shape=(None, 1))
+        y_t = pt.vector("y", shape=(None,))
+
+        together = vfe.predict_marginal(X_new_t, X, y_t, latent=True, observed=True)
+        separate = (
+            *vfe.predict_marginal(X_new_t, X, y_t),
+            *vfe.predict_marginal(X_new_t, X, y_t, latent=False, observed=True),
+        )
+        values = pytensor.function([X, X_new_t, y_t], [*together, *separate])(
+            X_train, X_new, y_train
+        )
+
+        assert len(together) == 4
+        for joint, single in zip(values[:4], values[4:]):
+            np.testing.assert_allclose(joint, single, atol=1e-12)
 
     def test_wrong_X_raises(self):
         X_a = pt.matrix("X_a", shape=(None, 1))
@@ -93,7 +135,7 @@ class TestVFEHeteroskedastic:
         X_new_t = pt.matrix("X_new", shape=(None, 1))
         y_t = pt.vector("y", shape=(None,))
         with pytest.raises(ValueError, match=r"Some replacements were not used"):
-            vfe.predict_marginal(X_new_t, X_b, y_t, incl_lik=True)
+            vfe.predict_marginal(X_new_t, X_b, y_t, latent=False, observed=True)
 
 
 class TestScalarSigmaUnaffected:
@@ -106,7 +148,8 @@ class TestScalarSigmaUnaffected:
             pt.as_tensor_variable(X_new),
             pt.as_tensor_variable(X_train),
             pt.as_tensor_variable(y_train),
-            incl_lik=True,
+            latent=False,
+            observed=True,
         )
         m, v = _eval(fmean, fvar)
         assert m.shape == (X_new.shape[0],)
@@ -138,7 +181,8 @@ class TestScalarSigmaUnaffected:
             pt.as_tensor_variable(X_new),
             pt.as_tensor_variable(X_train),
             pt.as_tensor_variable(y_train),
-            incl_lik=True,
+            latent=False,
+            observed=True,
         )
         v, v2 = _eval(fvar, fvar2)
         np.testing.assert_allclose(v2 - v, 0.09, atol=1e-10)
@@ -163,7 +207,7 @@ def test_pm_data_sigma_is_detected_as_data_dependent():
     X_new_t = pt.matrix("X_new", shape=(None, 1))
     y_t = pt.vector("y", shape=(None,))
     fmean, fvar = gp.predict_marginal(X_new_t, X, y_t)
-    ymean, yvar = gp.predict_marginal(X_new_t, X, y_t, incl_lik=True)
+    ymean, yvar = gp.predict_marginal(X_new_t, X, y_t, latent=False, observed=True)
     fn = pytensor.function([X_new_t, y_t], [fmean, fvar, ymean, yvar])
     m, v, ym, yv = fn(X_new_arr, y_train_arr)
     expected_sigma_new = 0.1 + 0.05 * X_new_arr[:, 0] ** 2

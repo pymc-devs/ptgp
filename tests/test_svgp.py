@@ -97,7 +97,8 @@ class TestSVGPBernoulliSmoke:
             shared_params,
             extra_vars=vp.extra_vars,
             shared_extras=shared_extras,
-            incl_lik=True,
+            latent=False,
+            observed=True,
         )
         p_mean, _ = predict_fn(X)
         y_pred = (p_mean > 0.5).astype(np.float64)
@@ -207,7 +208,8 @@ class TestSVGPPoissonSmoke:
             shared_params,
             extra_vars=vp.extra_vars,
             shared_extras=shared_extras,
-            incl_lik=True,
+            latent=False,
+            observed=True,
         )
         rate_pred, _ = predict_fn(X)
         rate_true = np.exp(0.5 * X[:, 0] + 0.3)
@@ -292,3 +294,28 @@ class TestSVGPPointsUnwhitenedRegression:
         np.testing.assert_allclose(fmean, ref["fmean"], atol=1e-10)
         np.testing.assert_allclose(fvar, ref["fvar"], atol=1e-10)
         np.testing.assert_allclose(kl, ref["kl"], atol=1e-10)
+
+
+def test_bernoulli_latent_and_observed_moments_together():
+    M = 5
+    Z = np.linspace(-2.0, 2.0, M)[:, None]
+    vp = pg.gp.init_variational_params(M, q_mu_init=np.linspace(-1.5, 1.5, M))
+    svgp = pg.gp.SVGP(
+        kernel=pg.kernels.ExpQuad(input_dim=1, ls=1.0),
+        likelihood=pg.likelihoods.Bernoulli(),
+        inducing_variable=pg.inducing.Points(pt.as_tensor_variable(Z)),
+        variational_params=vp,
+    )
+    X_var = pt.matrix("X", shape=(None, 1))
+    X = np.linspace(-2.0, 2.0, 7)[:, None]
+
+    together = svgp.predict_marginal(X_var, latent=True, observed=True)
+    latent_only = svgp.predict_marginal(X_var)
+    fn = pytensor.function([X_var, *vp.extra_vars], [*together, *latent_only])
+    f_mean, f_var, y_mean, y_var, f_mean_alone, f_var_alone = fn(X, *vp.extra_init)
+
+    np.testing.assert_allclose(f_mean, f_mean_alone)
+    np.testing.assert_allclose(f_var, f_var_alone)
+    assert not np.allclose(y_mean, f_mean)
+    assert np.all((y_mean > 0) & (y_mean < 1))
+    np.testing.assert_allclose(y_var, y_mean * (1 - y_mean), atol=1e-10)

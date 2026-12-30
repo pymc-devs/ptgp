@@ -104,7 +104,6 @@ class TestSVGPStudentTSmoke:
             shared_params,
             extra_vars=vp.extra_vars,
             shared_extras=shared_extras,
-            incl_lik=False,
         )
         f_mean, _ = predict_fn(X)
         f_true = np.sin(X[:, 0])
@@ -243,7 +242,8 @@ class TestSVGPNegBinomSmoke:
             shared_params,
             extra_vars=vp.extra_vars,
             shared_extras=shared_extras,
-            incl_lik=True,
+            latent=False,
+            observed=True,
         )
         rate_pred, _ = predict_fn(X)
         rate_true = np.exp(0.5 * X[:, 0] + 0.3)
