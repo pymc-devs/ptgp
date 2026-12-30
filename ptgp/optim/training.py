@@ -1213,6 +1213,36 @@ def minimize_staged_vfe(
     return result, history, phase_labels, unpack3, sp3, se3
 
 
+def _constrain_point(model, point):
+    """Back-transform an unconstrained point with one compiled function.
+
+    Parameters
+    ----------
+    model : pm.Model
+    point : dict
+        ``{value_var_name: unconstrained_array}``.
+
+    Returns
+    -------
+    constrained : dict
+        ``{rv_name: constrained_array}`` for each free RV whose value variable is in ``point``,
+        in ``model.free_RVs`` order.
+    """
+    rvs = [rv for rv in model.free_RVs if model.rvs_to_values[rv].name in point]
+    value_vars = [model.rvs_to_values[rv] for rv in rvs]
+
+    constrain_fn = model.compile_fn(
+        model.replace_rvs_by_values(rvs),
+        inputs=value_vars,
+        point_fn=False,
+        on_unused_input="ignore",
+        mode="FAST_COMPILE",
+    )
+    constrained = constrain_fn(*(point[vv.name] for vv in value_vars))
+
+    return {rv.name: value for rv, value in zip(rvs, constrained)}
+
+
 def get_trained_params(model, shared_params):
     """Get trained hyperparameter values in the original (constrained) space.
 
@@ -1228,17 +1258,9 @@ def get_trained_params(model, shared_params):
     dict
         ``{rv_name: constrained_value}`` for each free RV in the model.
     """
-    result = {}
-    for rv in model.free_RVs:
-        vv = model.rvs_to_values[rv]
-        transform = model.rvs_to_transforms[rv]
-        unconstrained = shared_params[vv].get_value()
-        if transform is None:
-            constrained = np.asarray(unconstrained)
-        else:
-            constrained = transform.backward(unconstrained).eval()
-        result[rv.name] = float(constrained) if constrained.ndim == 0 else constrained
-    return result
+    point = {vv.name: shared_params[vv].get_value() for vv in model.value_vars}
+    constrained = _constrain_point(model, point)
+    return {name: float(value) if value.ndim == 0 else value for name, value in constrained.items()}
 
 
 def compile_predict(

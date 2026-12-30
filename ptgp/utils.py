@@ -32,21 +32,15 @@ def get_initial_params(model, init="prior_median", rng=None):
     """
     import pymc as pm
 
-    from ptgp.optim.training import _make_initial_point
+    from ptgp.optim.training import _constrain_point, _make_initial_point
 
     model = pm.modelcontext(model)
     ip = _make_initial_point(model, init=init, rng=rng)
 
     result = {}
-    for rv in model.free_RVs:
-        vv = model.rvs_to_values[rv]
-        transform = model.rvs_to_transforms.get(rv)
-        unconstrained = np.asarray(ip[vv.name], dtype=np.float64)
-        if transform is not None:
-            constrained = np.asarray(transform.backward(unconstrained).eval(), dtype=np.float64)
-        else:
-            constrained = unconstrained
-        result[rv.name] = float(constrained) if constrained.ndim == 0 else constrained
+    for name, value in _constrain_point(model, ip).items():
+        constrained = np.asarray(value, dtype=np.float64)
+        result[name] = float(constrained) if constrained.ndim == 0 else constrained
 
     return result
 

@@ -209,3 +209,30 @@ def test_modelcontext_default():
         idata = to_idata(sp, se)
     assert "point_estimate" in idata.children
     assert "eta" in idata.point_estimate.data_vars
+
+
+def test_bounded_prior_constrained_point_estimate():
+    with pm.Model() as model:
+        bounded = pm.Uniform("bounded", lower=0.0, upper=4.0)
+
+    vv = model.rvs_to_values[bounded]
+    shared_params = {vv: pytensor.shared(np.array(0.0), name=vv.name)}
+
+    idata = to_idata(shared_params, model=model)
+
+    np.testing.assert_allclose(idata["point_estimate"]["bounded"], 2.0)
+    np.testing.assert_allclose(idata["unconstrained_point_estimate"]["bounded_interval__"], 0.0)
+
+
+def test_free_rv_without_shared_param_is_omitted():
+    with pm.Model() as model:
+        pm.Poisson("count", mu=3.0)
+        scale = pm.HalfNormal("scale", sigma=1.0)
+
+    vv = model.rvs_to_values[scale]
+    shared_params = {vv: pytensor.shared(np.array(0.0), name=vv.name)}
+
+    idata = to_idata(shared_params, model=model)
+
+    assert set(idata["point_estimate"].data_vars) == {"scale"}
+    np.testing.assert_allclose(idata["point_estimate"]["scale"], 1.0)

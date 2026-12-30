@@ -9,6 +9,8 @@ from pymc.backends.arviz import (
     find_observations,
 )
 
+from ptgp.optim.training import _constrain_point
+
 
 def to_idata(
     shared_params,
@@ -107,15 +109,12 @@ def _collect_optimized(model, shared_params, shared_extras):
     appear in both dicts under ``sv.name`` so callers can find them in either
     group.
     """
-    constrained, unconstrained = {}, {}
-    for rv in model.free_RVs:
-        vv = model.rvs_to_values[rv]
-        if vv not in shared_params:
-            continue
-        unc = np.asarray(shared_params[vv].get_value())
-        unconstrained[vv.name] = unc
-        transform = model.rvs_to_transforms.get(rv)
-        constrained[rv.name] = np.asarray(transform.backward(unc).eval()) if transform else unc
+    unconstrained = {
+        vv.name: np.asarray(shared_params[vv].get_value())
+        for vv in model.value_vars
+        if vv in shared_params
+    }
+    constrained = _constrain_point(model, unconstrained)
 
     seen = set()
     for sv in shared_extras:

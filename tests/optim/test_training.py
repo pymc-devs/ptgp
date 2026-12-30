@@ -457,3 +457,42 @@ def test_initial_point_compiles_once(init):
         _make_initial_point(model, init=init, rng=0)
 
     assert n_compiles[0] == 1
+
+
+def test_get_trained_params_reads_bounds_from_trained_values():
+    with pm.Model() as model:
+        upper = pm.Gamma("upper", alpha=2.0, beta=3.0)
+        pm.Uniform("bounded", lower=0.0, upper=upper)
+        pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+
+    trained = {"upper_log__": np.log(4.0), "bounded_interval__": 0.0, "mu": np.ones(3)}
+    shared_params = {
+        vv: pytensor.shared(np.asarray(trained[vv.name]), name=vv.name) for vv in model.value_vars
+    }
+
+    params = pg.optim.get_trained_params(model, shared_params)
+
+    assert list(params) == ["upper", "bounded", "mu"]
+    assert params["upper"] == pytest.approx(4.0)
+    assert params["bounded"] == pytest.approx(2.0)
+    np.testing.assert_allclose(params["mu"], [1.0, 1.0, 1.0])
+
+
+def test_get_trained_params_compiles_once():
+    with pm.Model() as model:
+        pm.Gamma("shape", alpha=2.0, beta=3.0)
+        pm.Uniform("bounded", lower=0.0, upper=4.0)
+
+    shared_params = {vv: pytensor.shared(np.array(0.0), name=vv.name) for vv in model.value_vars}
+
+    n_compiles = [0]
+    orig_function = pytensor.function
+
+    def counting_function(*args, **kwargs):
+        n_compiles[0] += 1
+        return orig_function(*args, **kwargs)
+
+    with patch("pytensor.function", counting_function):
+        pg.optim.get_trained_params(model, shared_params)
+
+    assert n_compiles[0] == 1
