@@ -53,7 +53,8 @@ diagnostic helpers below take a `jitter=` argument.
   which for VFE come from the inducing variable (a trainable `Z` when it
   was built as `Points(Z_var, Z_init=Z0)`, nothing otherwise). Pass empty
   tuples to exclude all extras. `init` defaults to `"prior_median"`
-  (improper priors fall back per RV; see the function docstring).
+  (an RV with no usable prior median starts at its support point with a
+  `UserWarning`, as the function docstring describes).
 - **`compile_scipy_diagnostics(diagnostic_fn, gp_model, X_var, y_var,
   model=None, extra_vars=None, extra_init=None, frozen_vars=None,
   compile_kwargs=None, init="prior_median", init_rng=None) -> diag_fn`**:
@@ -183,10 +184,9 @@ The init and diagnostic helpers above run in float64 whatever `floatX` is.
   gradient is finite, the max `|grad|` component (with a warning above
   `_LARGE_GRAD_WARN = 1e4`), and the `top_k` largest `|grad|` components
   with parameter labels. Run before scipy starts.
-- **`get_initial_params(model, init="prior_median", rng=None,
-  n_median_samples=500) -> dict`**: constrained-space values for all
-  free RVs at the chosen init strategy. Used to build numerical proxy
-  kernels for `greedy_variance_init`.
+- **`get_initial_params(model, init="prior_median", rng=None) -> dict`**:
+  constrained-space values for all free RVs at the chosen init strategy.
+  Used to build numerical proxy kernels for `greedy_variance_init`.
 - **`save_fit(path, shared_params, shared_extras=(), meta=None)`** /
   **`load_fit(path, shared_params, shared_extras=(), strict=True)`**:
   save trained shared values to `.npz` and load them into freshly built
