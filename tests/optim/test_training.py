@@ -422,6 +422,17 @@ def test_prior_draw_is_seeded():
     assert not np.array_equal(first["mu"], other["mu"])
 
 
+def test_prior_draw_advances_a_shared_generator():
+    with pm.Model() as model:
+        pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+
+    rng = np.random.default_rng(7)
+    first = _make_initial_point(model, init="prior_draw", rng=rng)
+    second = _make_initial_point(model, init="prior_draw", rng=rng)
+
+    assert not np.array_equal(first["mu"], second["mu"])
+
+
 def test_prior_draw_improper_prior_raises():
     with pm.Model() as model:
         pm.HalfFlat("improper")

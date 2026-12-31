@@ -14,7 +14,6 @@ import pytensor
 import pytensor.tensor as pt
 
 from pymc.initial_point import make_initial_point_fn
-from pymc.util import get_random_generator
 from pytensor.graph.replace import graph_replace
 from pytensor.graph.traversal import ancestors
 from pytensor_ml.optim import Gradients, Steps, adam, compile_train
@@ -110,7 +109,7 @@ def _make_initial_point(model, init="prior_median", rng=None):
         default_strategy=default_strategy,
         return_transformed=True,
     )
-    seed = int(get_random_generator(rng).integers(2**30))
+    seed = int(np.random.default_rng(rng).integers(2**30))
     return initial_point_fn(seed)
 
 
