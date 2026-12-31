@@ -46,7 +46,8 @@ L-BFGS-B's line search is taking many tiny steps. Distinguish by:
    count).
 4. If the gradient is dead but loss isn't moving, you're at a saddle
    or boundary. Perturb the starting point with `init="prior_draw"`
-   and `init_rng`, or freeze Z, or for VFE use `minimize_staged_vfe`
+   and `init_rng` (it raises for a `HalfFlat` or `Flat` prior without
+   an `initval`), or freeze Z, or for VFE use `minimize_staged_vfe`
    (see [api.md](../reference/api.md)).
 
 ## See also

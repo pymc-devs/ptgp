@@ -70,8 +70,10 @@ space.
 2. **Avoid `HalfFlat` / `Flat`** in production. They're useful only
    when you can't write down anything sensible at all, and they
    defeat `init="prior_median"`'s ability to give a useful starting
-   point (the per-RV fallback uses PyMC's `initial_point`, which is
-   1 constrained for `HalfFlat` — often wrong).
+   point. They have no prior median, so they start at their support
+   point with a `UserWarning`, which is 1 constrained for `HalfFlat`
+   and often wrong. `init="prior_draw"` raises `NotImplementedError`
+   for them unless `initval` is set.
 3. **Run the pre-training Kuu check** above for inducing-point models.
    If it fails at the prior median, tighten the priors *before*
    training, not after.

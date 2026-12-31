@@ -1,13 +1,19 @@
 """Tests for ptgp.optim.training — native PyTensor training and prediction."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pymc as pm
+import pytensor
 import pytensor.tensor as pt
 import pytest
 
 from pytensor_ml.optim import adam
+from scipy import stats
 
 import ptgp as pg
+
+from ptgp.optim.training import _make_initial_point
 
 
 @pytest.fixture
@@ -370,3 +376,176 @@ def test_dims_only_rv_compiles_under_jax():
     pytest.importorskip("jax")
     train_step, _, _, X, y = _compile_dims_only({"mode": "JAX"})
     assert np.isfinite(train_step(X, y))
+
+
+def test_prior_median_initial_point():
+    with pm.Model() as model:
+        pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+        pm.Gamma("shape", alpha=2.0, beta=3.0)
+        pm.Uniform("bounded", lower=0.0, upper=4.0)
+        pm.LogNormal("pinned", mu=0.0, sigma=1.0, initval=2.5)
+
+    ip = _make_initial_point(model, init="prior_median")
+
+    np.testing.assert_allclose(ip["mu"], [1.0, 1.0, 1.0])
+    np.testing.assert_allclose(ip["shape_log__"], np.log(stats.gamma(a=2.0, scale=1 / 3).median()))
+    np.testing.assert_allclose(ip["bounded_interval__"], 0.0, atol=1e-12)
+    np.testing.assert_allclose(ip["pinned_log__"], np.log(2.5))
+
+
+def test_prior_median_without_median_starts_at_support_point():
+    with pm.Model() as model:
+        parent = pm.HalfNormal("parent", sigma=1.0)
+        pm.Normal("child", mu=parent, sigma=0.001)
+        pm.HalfFlat("improper")
+
+    with pytest.warns(
+        UserWarning, match=r"No prior median is available for \['child', 'improper'\]"
+    ):
+        ip = _make_initial_point(model, init="prior_median")
+
+    parent_median = stats.halfnorm(scale=1.0).median()
+    np.testing.assert_allclose(ip["parent_log__"], np.log(parent_median))
+    np.testing.assert_allclose(ip["child"], parent_median)
+    np.testing.assert_allclose(ip["improper_log__"], 0.0)
+
+
+def test_prior_draw_is_seeded():
+    with pm.Model() as model:
+        pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+
+    first = _make_initial_point(model, init="prior_draw", rng=7)
+    second = _make_initial_point(model, init="prior_draw", rng=7)
+    other = _make_initial_point(model, init="prior_draw", rng=8)
+
+    np.testing.assert_array_equal(first["mu"], second["mu"])
+    assert not np.array_equal(first["mu"], other["mu"])
+
+
+def test_prior_draw_advances_a_shared_generator():
+    with pm.Model() as model:
+        pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+
+    rng = np.random.default_rng(7)
+    first = _make_initial_point(model, init="prior_draw", rng=rng)
+    second = _make_initial_point(model, init="prior_draw", rng=rng)
+
+    assert not np.array_equal(first["mu"], second["mu"])
+
+
+def test_prior_draw_improper_prior_raises():
+    with pm.Model() as model:
+        pm.HalfFlat("improper")
+
+    with pytest.raises(NotImplementedError, match="Cannot sample"):
+        _make_initial_point(model, init="prior_draw", rng=7)
+
+
+def test_prior_draw_keeps_pinned_improper_prior():
+    with pm.Model() as model:
+        pm.HalfFlat("improper", initval=2.0)
+
+    ip = _make_initial_point(model, init="prior_draw", rng=7)
+
+    np.testing.assert_allclose(ip["improper_log__"], np.log(2.0))
+
+
+@pytest.mark.parametrize("init", ["prior_median", "prior_draw"])
+@pytest.mark.filterwarnings("ignore:No prior median is available")
+def test_initial_point_compiles_once(init):
+    with pm.Model() as model:
+        parent = pm.Uniform("parent", lower=0.0, upper=4.0)
+        pm.Normal("child", mu=parent, sigma=2.0, shape=3)
+
+    n_compiles = [0]
+    orig_function = pytensor.function
+
+    def counting_function(*args, **kwargs):
+        n_compiles[0] += 1
+        return orig_function(*args, **kwargs)
+
+    with patch("pytensor.function", counting_function):
+        _make_initial_point(model, init=init, rng=0)
+
+    assert n_compiles[0] == 1
+
+
+def test_get_trained_params_reads_bounds_from_trained_values():
+    with pm.Model() as model:
+        upper = pm.Gamma("upper", alpha=2.0, beta=3.0)
+        pm.Uniform("bounded", lower=0.0, upper=upper)
+        pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+
+    trained = {"upper_log__": np.log(4.0), "bounded_interval__": 0.0, "mu": np.ones(3)}
+    shared_params = {
+        vv: pytensor.shared(np.asarray(trained[vv.name]), name=vv.name) for vv in model.value_vars
+    }
+
+    params = pg.optim.get_trained_params(model, shared_params)
+
+    assert list(params) == ["upper", "bounded", "mu"]
+    assert params["upper"] == pytest.approx(4.0)
+    assert params["bounded"] == pytest.approx(2.0)
+    np.testing.assert_allclose(params["mu"], [1.0, 1.0, 1.0])
+
+
+def test_get_trained_params_compiles_once():
+    with pm.Model() as model:
+        pm.Gamma("shape", alpha=2.0, beta=3.0)
+        pm.Uniform("bounded", lower=0.0, upper=4.0)
+
+    shared_params = {vv: pytensor.shared(np.array(0.0), name=vv.name) for vv in model.value_vars}
+
+    n_compiles = [0]
+    orig_function = pytensor.function
+
+    def counting_function(*args, **kwargs):
+        n_compiles[0] += 1
+        return orig_function(*args, **kwargs)
+
+    with patch("pytensor.function", counting_function):
+        pg.optim.get_trained_params(model, shared_params)
+
+    assert n_compiles[0] == 1
+
+
+def test_minimize_staged_vfe_freezes_bounded_sigma_at_sigma_init(gp_data):
+    X, y = gp_data
+    M = 5
+    Z_init = np.linspace(X.min(), X.max(), M)[:, None]
+
+    with pm.Model() as model:
+        ls = pm.InverseGamma("ls", alpha=2.0, beta=1.0)
+        eta = pm.Exponential("eta", lam=1.0)
+        sigma = pm.Uniform("sigma", lower=0.01, upper=2.0)
+        vfe = pg.gp.VFE(
+            kernel=eta**2 * pg.kernels.Matern52(input_dim=1, ls=ls),
+            sigma=sigma,
+            inducing_variable=pg.inducing.Points(pt.matrix("Z", shape=(M, 1))),
+        )
+
+    _, history, phase_labels, *_ = pg.optim.minimize_staged_vfe(
+        lambda gp_, X_, y_: pg.objectives.collapsed_elbo(gp_, X_, y_).elbo,
+        vfe,
+        pt.matrix("X", shape=(None, 1)),
+        pt.vector("y", shape=(None,)),
+        X,
+        y,
+        model,
+        sigma_init=0.1,
+        Z_var=vfe.inducing_variable.Z,
+        Z_init=Z_init,
+        phase1_maxiter=2,
+        phase2_cycles=1,
+        phase2_maxiter_Z=1,
+        phase2_maxiter_hyper=1,
+        phase3_maxiter=1,
+        print_every=None,
+        compile_kwargs={"mode": "FAST_COMPILE"},
+    )
+
+    phase1_sigma = [
+        diagnostics.sigma for diagnostics, label in zip(history, phase_labels) if label == "phase1"
+    ]
+    assert phase1_sigma
+    np.testing.assert_allclose(phase1_sigma, 0.1)

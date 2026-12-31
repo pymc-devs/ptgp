@@ -63,7 +63,8 @@ mechanisms:
    issue, see [bad_priors](bad_priors.md).
 4. As a tactical workaround, try `init="prior_draw"` with a different
    `init_rng` to land at a different starting point — but this hides
-   the underlying problem.
+   the underlying problem. `"prior_draw"` raises for a `HalfFlat` or
+   `Flat` prior without an `initval`.
 
 ## See also
 

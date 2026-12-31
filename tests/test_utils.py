@@ -1,12 +1,13 @@
-"""Tests for ptgp.utils.check_init."""
-
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
+import pytest
+
+from scipy import stats
 
 import ptgp as pg
 
-from ptgp.utils import _build_index_labels, check_init
+from ptgp.utils import _build_index_labels, check_init, get_initial_params
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -165,3 +166,18 @@ class TestBuildIndexLabels:
         assert len(labels) == n
         z_labels = [label for label in labels if "Z_logit" in label]
         assert len(z_labels) == Z_init.size
+
+
+class TestGetInitialParams:
+    def test_bounded_prior_median(self):
+        with pm.Model() as model:
+            pm.Uniform("bounded", lower=0.0, upper=4.0)
+            pm.Gamma("shape", alpha=2.0, beta=3.0)
+            pm.Normal("mu", mu=1.0, sigma=2.0, shape=3)
+
+        params = get_initial_params(model, init="prior_median")
+
+        assert isinstance(params["bounded"], float)
+        assert params["bounded"] == pytest.approx(2.0)
+        assert params["shape"] == pytest.approx(stats.gamma(a=2.0, scale=1 / 3).median())
+        np.testing.assert_allclose(params["mu"], [1.0, 1.0, 1.0])
