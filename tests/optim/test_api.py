@@ -1,7 +1,10 @@
 """Tests for the user-facing convenience API (pg.fit / pg.predict)."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pymc as pm
+import pytensor
 import pytensor.tensor as pt
 import pytest
 
@@ -35,6 +38,41 @@ class TestFitPredictUnapproximated:
         assert mu.shape == (12,)
         assert np.all(np.isfinite(mu))
         assert np.all(var > 0)
+
+    def test_latent_and_observed_in_one_compile(self):
+        X, y = _toy_data(N=20)
+        with pm.Model():
+            ls = pm.HalfFlat("ls")
+            sigma = pm.HalfNormal("sigma", sigma=1.0)
+            gp = pg.gp.Unapproximated(kernel=pg.kernels.Matern52(input_dim=1, ls=ls), sigma=sigma)
+            fit = pg.fit(gp, X, y, options={"maxiter": 1})
+
+        n_compiles = [0]
+        orig_function = pytensor.function
+
+        def counting_function(*args, **kwargs):
+            n_compiles[0] += 1
+            return orig_function(*args, **kwargs)
+
+        with patch("pytensor.function", counting_function):
+            f_mean, f_var, y_mean, y_var = pg.predict(
+                gp, X, fit, X_train=X, y_train=y, latent=True, observed=True
+            )
+
+        assert n_compiles[0] == 1
+        np.testing.assert_allclose(y_mean, f_mean)
+        np.testing.assert_allclose(y_var - f_var, fit.params["sigma"] ** 2)
+
+    def test_predict_without_moments_raises(self):
+        X, y = _toy_data(N=20)
+        with pm.Model():
+            ls = pm.HalfFlat("ls")
+            sigma = pm.HalfNormal("sigma", sigma=1.0)
+            gp = pg.gp.Unapproximated(kernel=pg.kernels.Matern52(input_dim=1, ls=ls), sigma=sigma)
+            fit = pg.fit(gp, X, y, options={"maxiter": 1})
+
+        with pytest.raises(ValueError, match="Neither latent nor observed"):
+            pg.predict(gp, X, fit, X_train=X, y_train=y, latent=False, observed=False)
 
     def test_predict_without_training_data_raises(self):
         X, y = _toy_data(N=20)

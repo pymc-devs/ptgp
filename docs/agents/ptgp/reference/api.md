@@ -101,9 +101,12 @@ diagnostic helpers below take a `jitter=` argument.
   transform, default `adam(1e-2)`. See the `ptgp-pytensor-ml` skill for
   optimizer transforms, schedules, and `param_groups`.
 - **`compile_predict(gp_model, X_new_var, model, shared_params,
-  extra_vars=None, shared_extras=None, incl_lik=False,
+  extra_vars=None, shared_extras=None, latent=True, observed=False,
   compile_kwargs=None, **data) -> predict_fn`**: prediction function
-  reading the trained shared variables. `**data` goes to
+  reading the trained shared variables. `latent` returns the mean and
+  variance of the latent function, and `observed` returns the mean and
+  variance of the observations. With both set, one compiled function
+  returns `(f_mean, f_var, y_mean, y_var)`. `**data` goes to
   `gp_model.predict_spec`; `Unapproximated` and `VFE` need `X_train=` /
   `y_train=`.
 - **`get_trained_params(model, shared_params) -> dict`**: trained values
@@ -213,9 +216,11 @@ Also available at the top level as `pg.fit`, `pg.predict`, and
   `scipy.optimize.minimize`; drop down for per-iteration diagnostics,
   frozen variables, or staged training.
 - **`predict(gp_model, X_new, fit_result, *, X_train=None, y_train=None,
-  incl_lik=False, compile_kwargs=None) -> (mean, var)`**: compile
-  + evaluate. `X_train` / `y_train` required for `Unapproximated`
-  and `VFE`; ignored for `SVGP`.
+  latent=True, observed=False, compile_kwargs=None) -> moments`**: compile
+  + evaluate. Returns `(f_mean, f_var)`, `(y_mean, y_var)`, or all four,
+  following the `latent` and `observed` flags as in `compile_predict`.
+  `X_train` / `y_train` required for `Unapproximated` and `VFE`; ignored
+  for `SVGP`.
 
 ## Precision (`floatX`)
 

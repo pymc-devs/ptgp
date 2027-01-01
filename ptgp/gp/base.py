@@ -19,7 +19,7 @@ class PredictSpec(NamedTuple):
     inputs : list of TensorVariable
         Symbolic inputs of the compiled function, in call order.
     outputs : tuple of TensorVariable
-        ``(mean, var)``.
+        Predictive moments, in the order :func:`predictive_moments` returns them.
     prepare : callable
         Maps the caller's arguments to the compiled function's arguments.
     """
@@ -34,7 +34,37 @@ def identity_prepare(*args):
     return args
 
 
-def training_data_predict_spec(gp_model, X_new, incl_lik, X_train, y_train):
+def predictive_moments(fmean, fvar, *, observe, latent, observed):
+    """Collect the latent and observed predictive moments a caller asked for.
+
+    Parameters
+    ----------
+    fmean, fvar : tensor
+        Posterior mean and variance of the latent function.
+    observe : callable
+        ``(fmean, fvar) -> (ymean, yvar)``. Called only when ``observed`` is True.
+    latent, observed : bool
+
+    Returns
+    -------
+    moments : tuple of tensor
+        ``(fmean, fvar)``, ``(ymean, yvar)``, or all four in that order.
+    """
+    if not (latent or observed):
+        raise ValueError(
+            "Neither latent nor observed predictions were requested. "
+            "Set at least one of them to True."
+        )
+
+    moments = ()
+    if latent:
+        moments += (fmean, fvar)
+    if observed:
+        moments += tuple(observe(fmean, fvar))
+    return moments
+
+
+def training_data_predict_spec(gp_model, X_new, *, X_train, y_train, latent, observed):
     """``PredictSpec`` for models whose posterior conditions on the training data.
 
     ``X_train`` and ``y_train`` are embedded in the graph as constants, so the
@@ -45,10 +75,11 @@ def training_data_predict_spec(gp_model, X_new, incl_lik, X_train, y_train):
             f"{type(gp_model).__name__} prediction requires X_train and y_train. "
             "The posterior conditions on the training data."
         )
-    mean, var = gp_model.predict_marginal(
+    moments = gp_model.predict_marginal(
         X_new,
         pt.as_tensor_variable(X_train),
         pt.as_tensor_variable(y_train),
-        incl_lik=incl_lik,
+        latent=latent,
+        observed=observed,
     )
-    return PredictSpec([X_new], (mean, var), identity_prepare)
+    return PredictSpec([X_new], moments, identity_prepare)

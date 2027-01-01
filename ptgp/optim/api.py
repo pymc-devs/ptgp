@@ -154,10 +154,11 @@ def predict(
     *,
     X_train=None,
     y_train=None,
-    incl_lik=False,
+    latent=True,
+    observed=False,
     compile_kwargs=None,
 ):
-    """Posterior mean and variance at ``X_new``.
+    """Predictive mean and variance at ``X_new``.
 
     ``X_train`` / ``y_train`` are required by ``Unapproximated`` and ``VFE``
     and ignored by ``SVGP``.
@@ -172,18 +173,20 @@ def predict(
         Output of :func:`fit`.
     X_train, y_train : ndarray, optional
         Training data, for models whose posterior conditions on it.
-    incl_lik : bool
-        If True, add likelihood noise to the predictive variance.
+    latent : bool
+        Return the posterior mean and variance of the latent function.
+    observed : bool
+        Return the predictive mean and variance of the observations.
     compile_kwargs : dict, optional
         Forwarded as ``**compile_kwargs`` to ``pytensor.function`` when
         compiling the predict graph.
 
     Returns
     -------
-    mean : ndarray, shape (M,)
-        Posterior mean at each row of ``X_new``.
-    var : ndarray, shape (M,)
-        Posterior marginal variance at each row of ``X_new``.
+    moments : tuple of ndarray
+        ``(f_mean, f_var)`` when only ``latent`` is set, ``(y_mean, y_var)`` when only
+        ``observed`` is set, and ``(f_mean, f_var, y_mean, y_var)`` when both are. Each has
+        shape (M,).
     """
     X_new = _as_2d(X_new)
     D = X_new.shape[1]
@@ -200,7 +203,8 @@ def predict(
         fit_result.model,
         fit_result.shared_params,
         shared_extras=fit_result.shared_extras,
-        incl_lik=incl_lik,
+        latent=latent,
+        observed=observed,
         compile_kwargs=compile_kwargs,
         X_train=X_train,
         y_train=y_train,
